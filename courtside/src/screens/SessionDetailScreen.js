@@ -1,12 +1,14 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import { colors, radius, shadow, typeStyles } from '../theme';
-import { CALENDARS, clubOf, formatDayLong, formatOpens, formatTimeRange, initials, spotsLeft } from '../data';
+import { CALENDARS, clubOf, formatDayLong, formatOpens, formatTime, formatTimeRange, initials, levelLabel, overlapping, spotsLeft, waitlistPosition } from '../data';
 import { useStore } from '../store';
 import { statusInfo } from '../components/SessionCard';
 import CalendarSheet from '../components/CalendarSheet';
+import CancelRegistrationDialog from '../components/CancelRegistrationDialog';
+import HelpSheet from '../components/HelpSheet';
 import { Button, CapacityBar, ConfirmDialog, EmptyState, Pill, Sheet, haptic, useToast } from '../components/ui';
 
 function InfoRow({ icon, label, value }) {
@@ -36,6 +38,7 @@ export default function SessionDetailScreen({ route, navigation }) {
   const [sheet, setSheet] = useState(null);
   const [calendarOpen, setCalendarOpen] = useState(false);
   const [confirm, setConfirm] = useState(null); // 'cancel' | 'leave'
+  const [help, setHelp] = useState(null);
   const handledIntent = useRef(false);
 
   const info = session ? statusInfo(session, reg) : null;
@@ -68,23 +71,23 @@ export default function SessionDetailScreen({ route, navigation }) {
     setSheet('waitlisted');
   };
 
-  const doCancel = () => {
+  // H3: leaving a waitlist can be undone, and Undo restores the original place in line.
+  const doLeave = () => {
     const prev = reg;
+    const index = waitlistPosition(session) - 1;
     setConfirm(null);
-    dispatch({ type: 'CANCEL', id });
+    dispatch({ type: 'LEAVE_WAITLIST', id });
     haptic('warning');
-    toast.show('Registration cancelled', {
-      icon: 'close-circle',
+    toast.show('You left the waitlist', {
+      icon: 'exit',
       actionLabel: 'Undo',
-      onAction: () => dispatch({ type: 'RESTORE', id, reg: prev }),
+      onAction: () => dispatch({ type: 'REJOIN_WAITLIST', id, index, reg: prev }),
     });
   };
 
-  const doLeave = () => {
-    setConfirm(null);
-    dispatch({ type: 'LEAVE_WAITLIST', id });
-    toast.show('You left the waitlist', { icon: 'exit' });
-  };
+  // H5: warn about registrations that overlap this one before confirming.
+  const conflicts = overlapping(session, state.sessions, state.registrations);
+  const myPosition = waitlistPosition(session);
 
   const toggleRemind = () => {
     const on = !state.reminders[id];
@@ -126,14 +129,14 @@ export default function SessionDetailScreen({ route, navigation }) {
             {reg.calendar ? <Pill label={`In ${CALENDARS[reg.calendar].label}`} tone="success" icon="calendar" style={{ marginLeft: 'auto' }} /> : null}
           </View>
           <View style={styles.row2}>
-            <Button title="Cancel" variant="danger" icon="close-circle-outline" onPress={() => setConfirm('cancel')} style={{ flex: 1 }} />
             <Button
-              title={reg.calendar ? 'Calendar ✓' : 'Add to calendar'}
+              title={reg.calendar ? `In ${CALENDARS[reg.calendar].label} ✓` : 'Add to calendar'}
               variant={reg.calendar ? 'soft' : 'primary'}
               icon="calendar-outline"
               onPress={() => setCalendarOpen(true)}
-              style={{ flex: 1.4 }}
             />
+            {/* H4: "Cancel" alone only ever means "dismiss"; this one says what it cancels. */}
+            <Button title="Cancel registration" variant="danger" icon="close-circle-outline" onPress={() => setConfirm('cancel')} />
           </View>
         </>
       );
@@ -143,7 +146,7 @@ export default function SessionDetailScreen({ route, navigation }) {
         <>
           <View style={styles.statusLine}>
             <Ionicons name="time" size={20} color={colors.warn} />
-            <Text style={[styles.statusText, { color: colors.warn }]}>You're #{reg.position} on the waitlist</Text>
+            <Text style={[styles.statusText, { color: colors.warn }]}>You're #{myPosition} on the waitlist</Text>
           </View>
           <Button title="Leave waitlist" variant="danger" onPress={() => setConfirm('leave')} />
         </>
@@ -178,7 +181,7 @@ export default function SessionDetailScreen({ route, navigation }) {
           </View>
           <Text style={styles.title}>{session.title}</Text>
           <View style={{ flexDirection: 'row', gap: 8, marginTop: 10, flexWrap: 'wrap' }}>
-            <Pill label={session.level} tone="neutral" icon="podium" style={{ backgroundColor: '#fff' }} />
+            <Pill label={levelLabel(session.level)} tone="neutral" icon="podium" style={{ backgroundColor: '#fff' }} />
             <Pill label={info.label} tone={info.tone} icon={info.icon} />
           </View>
         </View>
@@ -252,11 +255,25 @@ export default function SessionDetailScreen({ route, navigation }) {
           <Text style={styles.summaryTitle}>{session.title}</Text>
           <Text style={styles.summaryLine}>{formatDayLong(session.start)}</Text>
           <Text style={styles.summaryLine}>{formatTimeRange(session.start, session.durationMin)} · {session.court}</Text>
-          <Text style={styles.summaryLine}>{session.level}{session.coach ? ` · ${session.coach}` : ''}</Text>
+          <Text style={styles.summaryLine}>{levelLabel(session.level)}{session.coach ? ` · ${session.coach}` : ''}</Text>
           <Text style={[styles.summaryLine, { fontWeight: '700', color: colors.text, marginTop: 6 }]}>{session.price ? `$${session.price} to member account` : 'Included with membership'}</Text>
         </View>
+        {conflicts.length ? (
+          <View style={styles.warnBox}>
+            <Ionicons name="warning" size={20} color={colors.warn} />
+            <Text style={styles.warnText}>
+              This overlaps {conflicts.map((c) => `${c.title} (${formatTime(c.start)}–${formatTime(new Date(new Date(c.start).getTime() + c.durationMin * 60e3).toISOString())})`).join(' and ')}, which you're already registered for. Register anyway?
+            </Text>
+          </View>
+        ) : null}
         <Text style={styles.sheetNote}>You can cancel for free up to 24 hours before.</Text>
-        <Button title={isLesson ? 'Confirm booking' : 'Confirm registration'} icon="checkmark-circle" onPress={register} style={{ marginTop: 16 }} />
+        <Button
+          title={conflicts.length ? 'Register anyway' : isLesson ? 'Confirm booking' : 'Confirm registration'}
+          variant={conflicts.length ? 'warn' : 'primary'}
+          icon="checkmark-circle"
+          onPress={register}
+          style={{ marginTop: 16 }}
+        />
         <Button title="Go back" variant="ghost" onPress={() => setSheet(null)} style={{ marginTop: 6 }} />
       </Sheet>
 
@@ -297,7 +314,20 @@ export default function SessionDetailScreen({ route, navigation }) {
         </View>
         <View style={styles.howItWorks}>
           <Ionicons name="notifications" size={20} color={colors.primary} />
-          <Text style={styles.howText}>If someone cancels, we'll move you in automatically and send you a notification. No need to keep checking.</Text>
+          <View style={{ flex: 1 }}>
+            <Text style={styles.howText}>
+              If someone cancels, we'll move you in automatically and send you a notification.
+              {session.price ? (
+                <Text style={{ fontWeight: '800' }}>{` When you're moved in, $${session.price} is billed to your member account.`}</Text>
+              ) : (
+                ' This session is included with your membership.'
+              )}
+            </Text>
+            <Pressable onPress={() => setHelp('waitlist')} hitSlop={8} accessibilityRole="link" style={styles.helpLink}>
+              <Ionicons name="help-circle-outline" size={18} color={colors.primary} />
+              <Text style={styles.helpLinkText}>How waitlists work</Text>
+            </Pressable>
+          </View>
         </View>
         <Button title={`Join waitlist as #${session.waitlist + 1}`} variant="warn" icon="time" onPress={joinWaitlist} style={{ marginTop: 16 }} />
         <Button title="Go back" variant="ghost" onPress={() => setSheet(null)} style={{ marginTop: 6 }} />
@@ -308,7 +338,7 @@ export default function SessionDetailScreen({ route, navigation }) {
           <View style={[styles.bigIcon, { backgroundColor: colors.warn }]}>
             <Ionicons name="time" size={40} color="#fff" />
           </View>
-          <Text style={[styles.sheetTitle, { textAlign: 'center' }]}>You're #{reg?.position} on the waitlist</Text>
+          <Text style={[styles.sheetTitle, { textAlign: 'center' }]}>You're #{myPosition} on the waitlist</Text>
           <Text style={styles.sheetBody}>
             {session.title}
             {'\n'}
@@ -330,20 +360,12 @@ export default function SessionDetailScreen({ route, navigation }) {
 
       <CalendarSheet session={session} visible={calendarOpen} onClose={() => setCalendarOpen(false)} />
 
-      <ConfirmDialog
-        visible={confirm === 'cancel'}
-        title="Cancel this registration?"
-        message={`${session.title}\n${formatDayLong(session.start)} · ${formatTimeRange(session.start, session.durationMin)}\n\nYour spot will be released to other members.`}
-        confirmLabel="Yes, cancel registration"
-        cancelLabel="Keep my spot"
-        destructive
-        onConfirm={doCancel}
-        onCancel={() => setConfirm(null)}
-      />
+      <CancelRegistrationDialog session={confirm === 'cancel' ? session : null} onClose={() => setConfirm(null)} />
+      <HelpSheet topic={help} onClose={() => setHelp(null)} />
       <ConfirmDialog
         visible={confirm === 'leave'}
         title="Leave the waitlist?"
-        message="You'll lose your place in line."
+        message={`You're #${myPosition} in line. You can undo this for a few seconds afterwards.`}
         confirmLabel="Leave waitlist"
         cancelLabel="Stay on waitlist"
         destructive
@@ -384,7 +406,7 @@ const styles = StyleSheet.create({
   barHint: { fontSize: 14, color: colors.muted, textAlign: 'center' },
   statusLine: { flexDirection: 'row', alignItems: 'center', gap: 6 },
   statusText: { fontSize: 16, fontWeight: '800' },
-  row2: { flexDirection: 'row', gap: 10 },
+  row2: { gap: 8 },
 
   sheetTitle: { fontSize: 23, fontWeight: '800', color: colors.text },
   sheetBody: { fontSize: 16, color: colors.text, textAlign: 'center', marginTop: 8, lineHeight: 23, fontWeight: '600' },
@@ -393,6 +415,10 @@ const styles = StyleSheet.create({
   summaryTitle: { fontSize: 18, fontWeight: '800', color: colors.text },
   summaryLine: { fontSize: 15, color: colors.muted, marginTop: 3 },
   howItWorks: { flexDirection: 'row', gap: 10, alignItems: 'flex-start', backgroundColor: colors.primarySoft, borderRadius: radius.md, padding: 14, marginTop: 12 },
-  howText: { flex: 1, fontSize: 15, color: colors.primaryDark, lineHeight: 21 },
+  howText: { fontSize: 15, color: colors.primaryDark, lineHeight: 21 },
+  helpLink: { flexDirection: 'row', alignItems: 'center', gap: 4, marginTop: 10 },
+  helpLinkText: { fontSize: 15, fontWeight: '800', color: colors.primary, textDecorationLine: 'underline' },
+  warnBox: { flexDirection: 'row', gap: 8, alignItems: 'flex-start', backgroundColor: colors.warnSoft, borderRadius: radius.md, padding: 12, marginTop: 12 },
+  warnText: { flex: 1, fontSize: 15, color: colors.warn, fontWeight: '700', lineHeight: 21 },
   bigIcon: { width: 76, height: 76, borderRadius: 38, alignItems: 'center', justifyContent: 'center', marginBottom: 14 },
 });

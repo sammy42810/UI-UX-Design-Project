@@ -3,10 +3,11 @@ import { Pressable, ScrollView, StyleSheet, Switch, Text, TextInput, View } from
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import { colors, radius, shadow } from '../theme';
-import { CALENDARS, LEVELS, clubOf, initials } from '../data';
+import { CALENDARS, LEVELS, clubOf, initials, levelLabel, levelName } from '../data';
 import { useStore } from '../store';
 import { Button, Chip, ConfirmDialog, SectionTitle, haptic, useToast } from '../components/ui';
 import JoinGroupSheet, { GroupIcon } from '../components/JoinGroupSheet';
+import HelpSheet, { HELP_TOPICS } from '../components/HelpSheet';
 
 function ToggleRow({ icon, label, sub, value, onChange }) {
   return (
@@ -30,6 +31,7 @@ export default function ProfileScreen({ navigation }) {
   const [confirmReset, setConfirmReset] = useState(false);
   const [joinOpen, setJoinOpen] = useState(false);
   const [leaving, setLeaving] = useState(null);
+  const [help, setHelp] = useState(null);
   const myGroups = state.groups.filter((g) => g.joined);
 
   const now = new Date();
@@ -52,6 +54,14 @@ export default function ProfileScreen({ navigation }) {
     dispatch({ type: 'SIMULATE_SPOT' });
     haptic();
     toast.show('A spot opened! Check Alerts', { icon: 'sparkles' });
+  };
+
+  const simulateMoveUp = () => {
+    const ok = state.sessions.some((s) => state.registrations[s.id]?.status === 'waitlist' && (s.waitlistQueue || []).indexOf('me') > 0);
+    if (!ok) return toast.show('Join a waitlist with people ahead of you first', { icon: 'information-circle' });
+    dispatch({ type: 'SIMULATE_MOVE_UP' });
+    haptic('light');
+    toast.show('Someone ahead left the waitlist — check Alerts', { icon: 'arrow-up-circle' });
   };
 
   const simulateOpen = () => {
@@ -113,7 +123,7 @@ export default function ProfileScreen({ navigation }) {
             </Pressable>
             <View style={styles.statDivider} />
             <View style={styles.stat}>
-              <Text style={styles.statNum}>{user.level}</Text>
+              <Text style={styles.statNum}>{levelLabel(user.level).split(' · ')[1]}</Text>
               <Text style={styles.statLabel}>Level</Text>
             </View>
           </View>
@@ -123,11 +133,11 @@ export default function ProfileScreen({ navigation }) {
         <View style={styles.wrapRow}>
           {LEVELS.map((l) => (
             <View key={l} style={{ marginBottom: 8 }}>
-              <Chip label={l} selected={user.level === l} onPress={() => { dispatch({ type: 'UPDATE_USER', patch: { level: l } }); toast.show(`Level set to ${l}`); }} />
+              <Chip label={levelLabel(l)} selected={user.level === l} onPress={() => { dispatch({ type: 'UPDATE_USER', patch: { level: l } }); toast.show(`Level set to ${levelName(l)}`); }} />
             </View>
           ))}
         </View>
-        <Text style={styles.help}>Used to highlight sessions at your level and pick which sign-up to remind you about.</Text>
+        <Text style={styles.help}>Ratings follow the usual pickleball scale. Your level is the default filter on Find and picks which sign-up to remind you about.</Text>
 
         <SectionTitle>My groups ({myGroups.length})</SectionTitle>
         <View style={styles.card}>
@@ -166,16 +176,32 @@ export default function ProfileScreen({ navigation }) {
           ))}
         </View>
 
+        <SectionTitle>Help</SectionTitle>
+        <View style={styles.card}>
+          {Object.entries(HELP_TOPICS).map(([key, t], i) => (
+            <View key={key}>
+              {i > 0 ? <View style={styles.sep} /> : null}
+              <Pressable onPress={() => setHelp(key)} style={styles.row} accessibilityRole="button">
+                <Ionicons name={t.icon} size={22} color={colors.primary} />
+                <Text style={[styles.rowLabel, { flex: 1 }]}>{t.title}</Text>
+                <Ionicons name="chevron-forward" size={20} color={colors.faint} />
+              </Pressable>
+            </View>
+          ))}
+        </View>
+
         <SectionTitle>Prototype controls</SectionTitle>
         <View style={[styles.card, { borderWidth: 1.5, borderColor: colors.accent, borderStyle: 'dashed' }]}>
           <Text style={styles.help}>For demos: trigger events that would normally come from the club. Group codes to try under Join a group: CRCBEG, MPLMIX.</Text>
           <Button title="Simulate: waitlist spot opens" variant="secondary" icon="sparkles-outline" onPress={simulateSpot} style={{ marginTop: 12 }} />
+          <Button title="Simulate: someone ahead leaves a waitlist" variant="secondary" icon="arrow-up-circle-outline" onPress={simulateMoveUp} style={{ marginTop: 10 }} />
           <Button title="Simulate: sign-up opens" variant="secondary" icon="megaphone-outline" onPress={simulateOpen} style={{ marginTop: 10 }} />
           <Button title="Reset prototype data" variant="danger" icon="refresh" onPress={() => setConfirmReset(true)} style={{ marginTop: 10 }} />
         </View>
       </ScrollView>
 
       <JoinGroupSheet visible={joinOpen} onClose={() => setJoinOpen(false)} />
+      <HelpSheet topic={help} onClose={() => setHelp(null)} />
       <ConfirmDialog
         visible={!!leaving}
         title={leaving ? `Leave ${leaving.name}?` : ''}

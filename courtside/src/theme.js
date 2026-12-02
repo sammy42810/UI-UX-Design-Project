@@ -5,7 +5,7 @@ export const colors = {
   card: '#FFFFFF',
   text: '#16211E',
   muted: '#55635F',
-  faint: '#8A9692',
+  faint: '#66726E', // was #8A9692 (3.1:1); now 5.0:1 on white, 4.6:1 on bg — WCAG AA
   border: '#DFE5E2',
 
   primary: '#0E5E57',

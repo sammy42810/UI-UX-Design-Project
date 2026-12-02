@@ -14,6 +14,14 @@
       "image": "./assets/splash-icon.png",
       "resizeMode": "contain",
       "backgroundColor": "#0E5E57"
-    }
+    },
+    "plugins": [
+      [
+        "expo-calendar",
+        {
+          "calendarPermission": "Courtside adds the sessions you register for to your calendar."
+        }
+      ]
+    ]
   }
 }
