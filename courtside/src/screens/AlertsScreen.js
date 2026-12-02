@@ -7,7 +7,7 @@ import { Ionicons } from '@expo/vector-icons';
 import { colors, radius, shadow } from '../theme';
 import { timeAgo } from '../data';
 import { useStore } from '../store';
-import { EmptyState } from '../components/ui';
+import { EmptyState, useToast } from '../components/ui';
 
 const KIND = {
   new: { icon: 'megaphone', color: colors.info, bg: colors.infoSoft },
@@ -24,9 +24,23 @@ export default function AlertsScreen({ navigation }) {
   const { state, dispatch } = useStore();
   const unread = state.alerts.filter((a) => !a.read).length;
 
+  const toast = useToast();
+  const now = new Date();
+  // H9: an alert can point at a session that already happened or was removed.
+  const isGone = (a) => {
+    if (!a.sessionId) return false;
+    const s = state.sessions.find((x) => x.id === a.sessionId);
+    return !s || new Date(s.start) <= now;
+  };
+
   const open = (a) => {
     dispatch({ type: 'MARK_READ', alertId: a.id });
-    if (a.sessionId && state.sessions.some((s) => s.id === a.sessionId)) navigation.navigate('Session', { id: a.sessionId });
+    if (!a.sessionId) return;
+    if (isGone(a)) {
+      toast.show('This session has already happened, so there is nothing to open.', { icon: 'time' });
+      return;
+    }
+    navigation.navigate('Session', { id: a.sessionId });
   };
 
   return (
@@ -48,8 +62,9 @@ export default function AlertsScreen({ navigation }) {
         contentContainerStyle={{ padding: 16, paddingTop: 4, paddingBottom: 40 }}
         renderItem={({ item: a }) => {
           const k = KIND[a.kind] || KIND.info;
+          const gone = isGone(a);
           return (
-            <Pressable onPress={() => open(a)} style={[styles.item, !a.read && styles.itemUnread]} accessibilityRole="button" accessibilityLabel={`${a.read ? '' : 'Unread. '}${a.title}. ${a.body}`}>
+            <Pressable onPress={() => open(a)} style={[styles.item, !a.read && styles.itemUnread, gone && styles.itemGone]} accessibilityRole="button" accessibilityLabel={`${a.read ? '' : 'Unread. '}${gone ? 'Session has ended. ' : ''}${a.title}. ${a.body}`}>
               <View style={[styles.icon, { backgroundColor: k.bg }]}>
                 <Ionicons name={k.icon} size={22} color={k.color} />
               </View>
@@ -61,7 +76,15 @@ export default function AlertsScreen({ navigation }) {
                   {!a.read ? <View style={styles.dot} /> : null}
                 </View>
                 <Text style={styles.body}>{a.body}</Text>
-                <Text style={styles.time}>{timeAgo(a.time)}</Text>
+                <View style={styles.metaRow}>
+                  <Text style={styles.time}>{timeAgo(a.time)}</Text>
+                  {gone ? (
+                    <View style={styles.goneTag}>
+                      <Ionicons name="time-outline" size={13} color={colors.muted} />
+                      <Text style={styles.goneText}>Session has ended</Text>
+                    </View>
+                  ) : null}
+                </View>
               </View>
             </Pressable>
           );
@@ -85,5 +108,9 @@ const styles = StyleSheet.create({
   title: { flex: 1, fontSize: 16, fontWeight: '600', color: colors.text },
   dot: { width: 10, height: 10, borderRadius: 5, backgroundColor: colors.primary },
   body: { fontSize: 15, color: colors.muted, marginTop: 3, lineHeight: 21 },
-  time: { fontSize: 13, color: colors.faint, marginTop: 6, fontWeight: '600' },
+  time: { fontSize: 13, color: colors.faint, fontWeight: '600' },
+  metaRow: { flexDirection: 'row', alignItems: 'center', gap: 10, marginTop: 6 },
+  itemGone: { opacity: 0.55 },
+  goneTag: { flexDirection: 'row', alignItems: 'center', gap: 4, backgroundColor: colors.bg, paddingHorizontal: 8, paddingVertical: 2, borderRadius: 999 },
+  goneText: { fontSize: 12, fontWeight: '700', color: colors.muted },
 });

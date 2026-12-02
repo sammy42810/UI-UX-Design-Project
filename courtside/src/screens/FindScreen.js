@@ -1,16 +1,21 @@
 // Task 1 & 3 start here. Revision 2 from our usability test: show many sessions
 // across levels/dates/types with filters, and show Full sessions + waitlist inline
 // (Revision 3) instead of hiding the waitlist flow.
+// Heuristic evaluation fixes:
+//  H8 — type, level and day live in one "Filters" sheet, so session cards show on first load.
+//  H6 — an active-filter summary row stays pinned at the top while scrolling.
+//  H7 — the level filter starts at the member's profile level, and filters are saved.
+//  H4 — filter chips show a check when selected; the duplicate "Join group" chip is gone.
 import React, { useMemo, useState } from 'react';
 import { Pressable, ScrollView, SectionList, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import { colors, radius, shadow } from '../theme';
-import { ALL_LEVELS, LEVELS, TYPES, dayChip, dayKey, formatDay, formatOpens } from '../data';
+import { ALL_LEVELS, LEVELS, TYPES, dayChip, dayKey, formatDay, formatOpens, levelLabel, levelName } from '../data';
 import { useStore } from '../store';
 import SessionCard from '../components/SessionCard';
 import PickleballLogo from '../components/PickleballLogo';
-import { Button, Chip, EmptyState, haptic, useToast } from '../components/ui';
+import { Button, Chip, EmptyState, Sheet, haptic, useToast } from '../components/ui';
 import JoinGroupSheet from '../components/JoinGroupSheet';
 
 function greeting() {
@@ -18,15 +23,45 @@ function greeting() {
   return h < 12 ? 'Good morning' : h < 17 ? 'Good afternoon' : 'Good evening';
 }
 
+const TYPE_LABEL = { All: 'All types', 'Open Play': 'Open Play', Clinic: 'Clinics', Lesson: 'Lessons' };
+
+function FilterSummary({ items, onOpen, onClear, pinned }) {
+  return (
+    <View style={[styles.summary, pinned && styles.summaryPinned]}>
+      <Pressable onPress={onOpen} style={styles.filterBtn} accessibilityRole="button" accessibilityLabel={`Filters, ${items.length} active`}>
+        <Ionicons name="options-outline" size={18} color={colors.primary} />
+        <Text style={styles.filterBtnText}>Filters</Text>
+        {items.length ? (
+          <View style={styles.badge}>
+            <Text style={styles.badgeText}>{items.length}</Text>
+          </View>
+        ) : null}
+      </Pressable>
+      <Text style={styles.summaryText} numberOfLines={2}>
+        {items.length ? items.join(' · ') : 'All sessions'}
+      </Text>
+      {items.length ? (
+        <Pressable onPress={onClear} hitSlop={10} accessibilityRole="button">
+          <Text style={styles.clear}>Clear</Text>
+        </Pressable>
+      ) : null}
+    </View>
+  );
+}
+
 export default function FindScreen({ navigation }) {
   const { state, dispatch } = useStore();
   const toast = useToast();
-  const [type, setType] = useState('All');
-  const [level, setLevel] = useState('All');
-  const [day, setDay] = useState('All');
-  const [groupF, setGroupF] = useState('All');
   const [joinOpen, setJoinOpen] = useState(false);
+  const [filtersOpen, setFiltersOpen] = useState(false);
+  const [summaryY, setSummaryY] = useState(null);
+  const [pinned, setPinned] = useState(false);
   const now = new Date();
+
+  const f = state.findFilters;
+  const setF = (patch) => dispatch({ type: 'SET_FILTERS', patch });
+  const type = f.type;
+  const level = f.level ?? state.user.level; // default to the member's own level
 
   // Sessions from every group you're in, merged into one list.
   const myGroups = state.groups.filter((g) => g.joined);
@@ -35,7 +70,7 @@ export default function FindScreen({ navigation }) {
     () => state.sessions.filter((s) => myGroupIds.split(',').includes(s.groupId) && new Date(s.start) > now),
     [state.sessions, myGroupIds] // eslint-disable-line react-hooks/exhaustive-deps
   );
-  const activeGroup = myGroups.some((g) => g.id === groupF) ? groupF : 'All';
+  const activeGroup = myGroups.some((g) => g.id === f.group) ? f.group : 'All';
   const groupOf = (s) => state.groups.find((g) => g.id === s.groupId);
 
   const days = useMemo(() => {
@@ -46,14 +81,14 @@ export default function FindScreen({ navigation }) {
     });
     return keys.slice(0, 10).map((k) => ({ key: k, date: upcoming.find((s) => dayKey(s.start) === k).start }));
   }, [upcoming]);
+  const day = days.some((d) => d.key === f.day) ? f.day : 'All';
 
-  const filtered = upcoming.filter(
-    (s) =>
-      (activeGroup === 'All' || s.groupId === activeGroup) &&
-      (type === 'All' || s.type === type) &&
-      (level === 'All' || s.level === level || s.level === ALL_LEVELS) &&
-      (day === 'All' || dayKey(s.start) === day)
-  );
+  const matches = (s, t = type, l = level, d = day) =>
+    (activeGroup === 'All' || s.groupId === activeGroup) &&
+    (t === 'All' || s.type === t) &&
+    (l === 'All' || s.level === l || s.level === ALL_LEVELS) &&
+    (d === 'All' || dayKey(s.start) === d);
+  const filtered = upcoming.filter((s) => matches(s));
 
   const sections = [];
   filtered.forEach((s) => {
@@ -85,12 +120,21 @@ export default function FindScreen({ navigation }) {
     navigation.navigate('Session', { id: s.id, intent: status === 'full' ? 'waitlist' : 'register' });
   };
 
-  const filtersActive = activeGroup !== 'All' || type !== 'All' || level !== 'All' || day !== 'All';
-  const clearFilters = () => {
-    setGroupF('All');
-    setType('All');
-    setLevel('All');
-    setDay('All');
+  // Active filters, in words (shown on the page and pinned while scrolling).
+  const summaryItems = [];
+  if (type !== 'All') summaryItems.push(TYPE_LABEL[type]);
+  if (level !== 'All') summaryItems.push(level === state.user.level ? `${levelLabel(level)} (my level)` : levelLabel(level));
+  if (day !== 'All') {
+    const c = dayChip(days.find((d) => d.key === day).date);
+    summaryItems.push(`${c.dow} ${c.num}`);
+  }
+  const clearFilters = () => setF({ type: 'All', level: 'All', day: 'All', group: 'All' });
+
+  const onScroll = (e) => {
+    if (summaryY == null) return;
+    const y = e.nativeEvent.contentOffset.y;
+    const next = y > summaryY + 8;
+    if (next !== pinned) setPinned(next);
   };
 
   const header = (
@@ -110,7 +154,7 @@ export default function FindScreen({ navigation }) {
           <Text style={styles.bannerKicker}>NEXT SIGN-UP OPENS</Text>
           <Text style={styles.bannerTime}>{formatOpens(nextLocked.opensAt)}</Text>
           <Text style={styles.bannerSub}>
-            for {nextLocked.title} · {formatDay(nextLocked.start)} ({nextLocked.level})
+            for {nextLocked.title} · {formatDay(nextLocked.start)} ({levelName(nextLocked.level)})
           </Text>
           <Button
             title={state.reminders[nextLocked.id] ? "Reminder on — we'll notify you" : 'Remind me'}
@@ -123,80 +167,30 @@ export default function FindScreen({ navigation }) {
       ) : null}
 
       <View style={styles.groupHead}>
-        <Text style={[styles.filterLabel, { marginTop: 0, marginBottom: 0 }]}>My groups ({myGroups.length})</Text>
+        <Text style={styles.filterLabel}>My groups ({myGroups.length})</Text>
         <Pressable onPress={() => setJoinOpen(true)} hitSlop={10} accessibilityRole="button" accessibilityLabel="Join a group" style={{ flexDirection: 'row', alignItems: 'center', gap: 2 }}>
           <Ionicons name="add-circle" size={18} color={colors.primary} />
           <Text style={styles.clear}>Join a group</Text>
         </Pressable>
       </View>
       <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.chipRow}>
-        <Chip label="All my groups" selected={activeGroup === 'All'} onPress={() => setGroupF('All')} />
+        <Chip label="All my groups" selected={activeGroup === 'All'} onPress={() => setF({ group: 'All' })} />
         {myGroups.map((g) => (
-          <Pressable
-            key={g.id}
-            onPress={() => setGroupF(g.id)}
-            style={[styles.groupChip, activeGroup === g.id && { backgroundColor: g.color, borderColor: g.color }]}
-            accessibilityRole="button"
-            accessibilityLabel={g.name}
-            accessibilityState={{ selected: activeGroup === g.id }}
-          >
-            <View style={[styles.groupChipDot, { backgroundColor: activeGroup === g.id ? '#fff' : g.color }]} />
-            <Text style={[styles.groupChipText, activeGroup === g.id && { color: '#fff' }]}>{g.short}</Text>
-          </Pressable>
-        ))}
-        <Pressable onPress={() => setJoinOpen(true)} style={styles.joinChip} accessibilityRole="button" accessibilityLabel="Join a group">
-          <Ionicons name="add" size={18} color={colors.primary} />
-          <Text style={styles.joinChipText}>Join group</Text>
-        </Pressable>
-      </ScrollView>
-
-      <Text style={styles.filterLabel}>Type</Text>
-      <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.chipRow}>
-        {['All', ...TYPES].map((t) => (
-          <Chip key={t} label={t === 'All' ? 'All types' : t === 'Clinic' ? 'Clinics' : t === 'Lesson' ? 'Lessons' : t} selected={type === t} onPress={() => setType(t)} />
+          <Chip key={g.id} label={g.short} dot={g.color} selected={activeGroup === g.id} onPress={() => setF({ group: g.id })} />
         ))}
       </ScrollView>
 
-      <Text style={styles.filterLabel}>Level</Text>
-      <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.chipRow}>
-        {['All', ...LEVELS].map((l) => (
-          <Chip key={l} label={l === 'All' ? 'All levels' : l === state.user.level ? `${l} (you)` : l} selected={level === l} onPress={() => setLevel(l)} />
-        ))}
-      </ScrollView>
-
-      <Text style={styles.filterLabel}>Day</Text>
-      <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.chipRow}>
-        <Pressable onPress={() => setDay('All')} style={[styles.dayChip, day === 'All' && styles.dayChipOn]} accessibilityRole="button" accessibilityState={{ selected: day === 'All' }}>
-          <Text style={[styles.dayDow, day === 'All' && styles.dayOnText]}>All</Text>
-          <Text style={[styles.dayAll, day === 'All' && styles.dayOnText]}>days</Text>
-        </Pressable>
-        {days.map((d) => {
-          const c = dayChip(d.date);
-          const on = day === d.key;
-          return (
-            <Pressable key={d.key} onPress={() => setDay(d.key)} style={[styles.dayChip, on && styles.dayChipOn]} accessibilityRole="button" accessibilityLabel={formatDay(d.date)} accessibilityState={{ selected: on }}>
-              <Text style={[styles.dayDow, on && styles.dayOnText]}>{c.dow}</Text>
-              <Text style={[styles.dayNum, on && styles.dayOnText]}>{c.num}</Text>
-            </Pressable>
-          );
-        })}
-      </ScrollView>
-
-      <View style={styles.countRow}>
-        <Text style={styles.count}>
-          {filtered.length} session{filtered.length === 1 ? '' : 's'}
-        </Text>
-        {filtersActive ? (
-          <Pressable
-            onPress={clearFilters}
-            hitSlop={10}
-          >
-            <Text style={styles.clear}>Clear filters</Text>
-          </Pressable>
-        ) : null}
+      <View onLayout={(e) => setSummaryY(e.nativeEvent.layout.y)} style={{ marginTop: 14 }}>
+        <FilterSummary items={summaryItems} onOpen={() => setFiltersOpen(true)} onClear={clearFilters} />
       </View>
+
+      <Text style={styles.count}>
+        {filtered.length} session{filtered.length === 1 ? '' : 's'}
+      </Text>
     </View>
   );
+
+  const countFor = (patch) => upcoming.filter((s) => matches(s, patch.type ?? type, patch.level ?? level, patch.day ?? day)).length;
 
   return (
     <SafeAreaView style={styles.safe} edges={['top']}>
@@ -206,6 +200,8 @@ export default function FindScreen({ navigation }) {
         ListHeaderComponent={header}
         stickySectionHeadersEnabled={false}
         contentContainerStyle={styles.list}
+        onScroll={onScroll}
+        scrollEventThrottle={16}
         renderSectionHeader={({ section }) => <Text style={styles.dayHeader}>{section.title}</Text>}
         renderItem={({ item }) => (
           <SessionCard
@@ -227,6 +223,60 @@ export default function FindScreen({ navigation }) {
           />
         }
       />
+
+      {pinned ? (
+        <View style={styles.pinWrap} pointerEvents="box-none">
+          <FilterSummary pinned items={summaryItems} onOpen={() => setFiltersOpen(true)} onClear={clearFilters} />
+        </View>
+      ) : null}
+
+      <Sheet visible={filtersOpen} onClose={() => setFiltersOpen(false)}>
+        <View style={styles.sheetHead}>
+          <Text style={styles.sheetTitle}>Filters</Text>
+          <Pressable onPress={clearFilters} hitSlop={10} accessibilityRole="button">
+            <Text style={styles.clear}>Clear all</Text>
+          </Pressable>
+        </View>
+        <ScrollView style={{ maxHeight: 520 }}>
+          <Text style={styles.filterLabel}>Type</Text>
+          <View style={styles.wrap}>
+            {['All', ...TYPES].map((t) => (
+              <View key={t} style={{ marginBottom: 8 }}>
+                <Chip label={TYPE_LABEL[t]} selected={type === t} onPress={() => setF({ type: t })} />
+              </View>
+            ))}
+          </View>
+
+          <Text style={styles.filterLabel}>Level</Text>
+          <View style={styles.wrap}>
+            {['All', ...LEVELS].map((l) => (
+              <View key={l} style={{ marginBottom: 8 }}>
+                <Chip label={l === 'All' ? 'All levels' : l === state.user.level ? `${levelLabel(l)} (me)` : levelLabel(l)} selected={level === l} onPress={() => setF({ level: l })} />
+              </View>
+            ))}
+          </View>
+
+          <Text style={styles.filterLabel}>Day</Text>
+          <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.chipRow}>
+            <Pressable onPress={() => setF({ day: 'All' })} style={[styles.dayChip, day === 'All' && styles.dayChipOn]} accessibilityRole="button" accessibilityState={{ selected: day === 'All' }}>
+              <Text style={[styles.dayDow, day === 'All' && styles.dayOnText]}>All</Text>
+              <Text style={[styles.dayAll, day === 'All' && styles.dayOnText]}>days</Text>
+            </Pressable>
+            {days.map((d) => {
+              const c = dayChip(d.date);
+              const on = day === d.key;
+              return (
+                <Pressable key={d.key} onPress={() => setF({ day: d.key })} style={[styles.dayChip, on && styles.dayChipOn]} accessibilityRole="button" accessibilityLabel={formatDay(d.date)} accessibilityState={{ selected: on }}>
+                  <Text style={[styles.dayDow, on && styles.dayOnText]}>{c.dow}</Text>
+                  <Text style={[styles.dayNum, on && styles.dayOnText]}>{c.num}</Text>
+                </Pressable>
+              );
+            })}
+          </ScrollView>
+        </ScrollView>
+        <Button title={`Show ${countFor({})} session${countFor({}) === 1 ? '' : 's'}`} onPress={() => setFiltersOpen(false)} style={{ marginTop: 16 }} />
+      </Sheet>
+
       <JoinGroupSheet visible={joinOpen} onClose={() => setJoinOpen(false)} />
     </SafeAreaView>
   );
@@ -246,12 +296,21 @@ const styles = StyleSheet.create({
 
   filterLabel: { fontSize: 13, fontWeight: '800', color: colors.muted, textTransform: 'uppercase', letterSpacing: 0.7, marginTop: 16, marginBottom: 8 },
   chipRow: { paddingRight: 16 },
-  groupHead: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginTop: 16, marginBottom: 8 },
-  groupChip: { flexDirection: 'row', alignItems: 'center', gap: 6, paddingHorizontal: 14, height: 38, borderRadius: 999, backgroundColor: colors.card, borderWidth: 1, borderColor: colors.border, marginRight: 8 },
-  groupChipDot: { width: 10, height: 10, borderRadius: 5 },
-  groupChipText: { fontSize: 15, fontWeight: '600', color: colors.text },
-  joinChip: { flexDirection: 'row', alignItems: 'center', gap: 4, paddingHorizontal: 14, height: 38, borderRadius: 999, borderWidth: 1.5, borderColor: colors.primary, borderStyle: 'dashed', marginRight: 8 },
-  joinChipText: { fontSize: 15, fontWeight: '700', color: colors.primary },
+  wrap: { flexDirection: 'row', flexWrap: 'wrap' },
+  groupHead: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginTop: 8 },
+
+  summary: { flexDirection: 'row', alignItems: 'center', gap: 10 },
+  summaryPinned: { backgroundColor: colors.card, paddingHorizontal: 12, paddingVertical: 8, borderRadius: radius.md, ...shadow, shadowOpacity: 0.14 },
+  filterBtn: { flexDirection: 'row', alignItems: 'center', gap: 6, height: 40, paddingHorizontal: 12, borderRadius: radius.pill, borderWidth: 1.5, borderColor: colors.primary, backgroundColor: colors.card },
+  filterBtnText: { fontSize: 15, fontWeight: '800', color: colors.primary },
+  badge: { minWidth: 20, height: 20, borderRadius: 10, backgroundColor: colors.primary, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 5 },
+  badgeText: { color: '#fff', fontSize: 12, fontWeight: '800' },
+  summaryText: { flex: 1, fontSize: 14, fontWeight: '700', color: colors.text, lineHeight: 19 },
+  pinWrap: { position: 'absolute', top: 0, left: 0, right: 0, paddingHorizontal: 12, paddingTop: 6 },
+
+  sheetHead: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
+  sheetTitle: { fontSize: 22, fontWeight: '800', color: colors.text },
+
   dayChip: { width: 54, height: 60, borderRadius: 14, backgroundColor: colors.card, borderWidth: 1, borderColor: colors.border, alignItems: 'center', justifyContent: 'center', marginRight: 8 },
   dayChipOn: { backgroundColor: colors.primary, borderColor: colors.primary },
   dayDow: { fontSize: 13, fontWeight: '700', color: colors.muted },
@@ -259,8 +318,7 @@ const styles = StyleSheet.create({
   dayOnText: { color: '#fff' },
   dayAll: { fontSize: 14, fontWeight: '800', color: colors.text },
 
-  countRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginTop: 18 },
-  count: { fontSize: 15, color: colors.muted, fontWeight: '600' },
+  count: { fontSize: 15, color: colors.muted, fontWeight: '600', marginTop: 14 },
   clear: { fontSize: 15, color: colors.primary, fontWeight: '800' },
   dayHeader: { fontSize: 20, fontWeight: '800', color: colors.text, marginTop: 14, marginBottom: 10 },
 });

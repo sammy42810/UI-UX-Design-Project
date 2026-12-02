@@ -1,11 +1,10 @@
 // App-wide state: a reducer persisted to AsyncStorage so registrations, waitlists,
-// calendar choices and profile edits survive closing the app until "Reset".
+// calendar choices, filters and profile edits survive closing the app until "Reset".
 import React, { createContext, useContext, useEffect, useReducer, useRef, useState } from 'react';
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { buildSeed, formatDay, formatTime, CALENDARS } from './data';
+import { ME, buildSeed, formatDay, formatTime, restoreState, waitlistPosition, CALENDARS } from './data';
 
 const STORAGE_KEY = 'courtside-prototype-v4';
-const RESEED_AFTER_DAYS = 3;
 
 let alertSeq = 0;
 function makeAlert(kind, title, body, sessionId) {
@@ -23,6 +22,11 @@ function makeAlert(kind, title, body, sessionId) {
 
 function updateSession(state, id, fn) {
   return state.sessions.map((s) => (s.id === id ? fn(s) : s));
+}
+
+// Keep the waitlist count in step with the live queue.
+function withQueue(s, queue) {
+  return { ...s, waitlistQueue: queue, waitlist: queue.length };
 }
 
 function when(s) {
@@ -43,13 +47,11 @@ function reducer(state, action) {
       if (!session) return state;
       const prev = state.registrations[action.id];
       if (prev?.status === 'registered') return state;
-      const fromWaitlist = prev?.status === 'waitlist';
       return {
         ...state,
         sessions: updateSession(state, action.id, (s) => ({
-          ...s,
+          ...withQueue(s, (s.waitlistQueue || []).filter((x) => x !== ME)),
           taken: s.taken + 1,
-          waitlist: fromWaitlist ? Math.max(0, s.waitlist - 1) : s.waitlist,
         })),
         registrations: {
           ...state.registrations,
@@ -64,16 +66,16 @@ function reducer(state, action) {
 
     case 'JOIN_WAITLIST': {
       if (!session || state.registrations[action.id]) return state;
-      const position = session.waitlist + 1;
+      const queue = [...(session.waitlistQueue || []).filter((x) => x !== ME), ME];
       return {
         ...state,
-        sessions: updateSession(state, action.id, (s) => ({ ...s, waitlist: s.waitlist + 1 })),
+        sessions: updateSession(state, action.id, (s) => withQueue(s, queue)),
         registrations: {
           ...state.registrations,
-          [action.id]: { status: 'waitlist', position, at: new Date().toISOString() },
+          [action.id]: { status: 'waitlist', at: new Date().toISOString() },
         },
         alerts: [
-          makeAlert('waitlist', `You're #${position} on the waitlist`, `${session.title}, ${when(session)}. If a spot opens we'll move you in automatically and let you know.`, action.id),
+          makeAlert('waitlist', `You're #${queue.length} on the waitlist`, `${session.title}, ${when(session)}. If a spot opens we'll move you in automatically and let you know.`, action.id),
           ...state.alerts,
         ],
       };
@@ -84,26 +86,40 @@ function reducer(state, action) {
       const { [action.id]: _removed, ...rest } = state.registrations;
       return {
         ...state,
-        sessions: updateSession(state, action.id, (s) => ({ ...s, waitlist: Math.max(0, s.waitlist - 1) })),
+        sessions: updateSession(state, action.id, (s) => withQueue(s, (s.waitlistQueue || []).filter((x) => x !== ME))),
         registrations: rest,
+      };
+    }
+
+    // Undo for leaving a waitlist (H3): put the member back in their original place in line.
+    case 'REJOIN_WAITLIST': {
+      if (!session || state.registrations[action.id]) return state;
+      const queue = (session.waitlistQueue || []).filter((x) => x !== ME);
+      queue.splice(Math.min(queue.length, Math.max(0, action.index)), 0, ME);
+      return {
+        ...state,
+        sessions: updateSession(state, action.id, (s) => withQueue(s, queue)),
+        registrations: { ...state.registrations, [action.id]: action.reg },
       };
     }
 
     case 'CANCEL': {
       if (!session || state.registrations[action.id]?.status !== 'registered') return state;
+      const reg = state.registrations[action.id];
       const { [action.id]: _removed, ...rest } = state.registrations;
+      const calNote = action.removedFromCalendar && reg.calendar ? ` Removed from ${CALENDARS[reg.calendar].label}.` : '';
       return {
         ...state,
         sessions: updateSession(state, action.id, (s) => ({ ...s, taken: Math.max(0, s.taken - 1) })),
         registrations: rest,
         alerts: [
-          makeAlert('cancel', 'Registration cancelled', `You're no longer registered for ${session.title}, ${when(session)}.`, action.id),
+          makeAlert('cancel', 'Registration cancelled', `You're no longer registered for ${session.title}, ${when(session)}.${calNote}`, action.id),
           ...state.alerts,
         ],
       };
     }
 
-    // Undo for a cancellation: put the exact previous registration back.
+    // Undo for a cancellation: put the previous registration back.
     case 'RESTORE': {
       if (!session || state.registrations[action.id]) return state;
       const idx = state.alerts.findIndex((a) => a.kind === 'cancel' && a.sessionId === action.id);
@@ -115,6 +131,7 @@ function reducer(state, action) {
       };
     }
 
+    // Dispatched only after the event was really written (H1).
     case 'ADD_TO_CALENDAR': {
       const reg = state.registrations[action.id];
       if (!reg) return state;
@@ -122,13 +139,23 @@ function reducer(state, action) {
         ...state,
         registrations: {
           ...state.registrations,
-          [action.id]: { ...reg, calendar: action.calendar, reminder: action.reminder },
+          [action.id]: { ...reg, calendar: action.calendar, reminder: action.reminder, calendarEventId: action.eventId || null },
         },
         user: { ...state.user, defaultCalendar: action.calendar },
         alerts: [
           makeAlert('calendar', `Added to ${CALENDARS[action.calendar].label}`, `${session.title}, ${when(session)}${action.reminder && action.reminder !== 'None' ? ` · reminder ${action.reminder}` : ''}.`, action.id),
           ...state.alerts,
         ],
+      };
+    }
+
+    case 'REMOVE_FROM_CALENDAR': {
+      const reg = state.registrations[action.id];
+      if (!reg?.calendar) return state;
+      return {
+        ...state,
+        registrations: { ...state.registrations, [action.id]: { ...reg, calendar: null, reminder: null, calendarEventId: null } },
+        alerts: [makeAlert('calendar', `Removed from ${CALENDARS[reg.calendar].label}`, `${session.title}, ${when(session)}.`, action.id), ...state.alerts],
       };
     }
 
@@ -144,13 +171,29 @@ function reducer(state, action) {
       if (!s) return state;
       return {
         ...state,
-        sessions: updateSession(state, id, (x) => ({ ...x, waitlist: Math.max(0, x.waitlist - 1) })),
+        sessions: updateSession(state, id, (x) => withQueue(x, (x.waitlistQueue || []).filter((m) => m !== ME))),
         registrations: {
           ...state.registrations,
           [id]: { status: 'registered', calendar: null, at: new Date().toISOString(), fromWaitlist: true },
         },
         alerts: [
           makeAlert('spot', "A spot opened — you're in!", `Someone cancelled, so we moved you off the waitlist and into ${s.title}, ${when(s)}.`, id),
+          ...state.alerts,
+        ],
+      };
+    }
+
+    // Prototype control: someone ahead of you leaves a waitlist, so you move up (H1).
+    case 'SIMULATE_MOVE_UP': {
+      const s = state.sessions.find((x) => state.registrations[x.id]?.status === 'waitlist' && waitlistPosition(x) > 1);
+      if (!s) return state;
+      const queue = s.waitlistQueue.slice(1);
+      const pos = queue.indexOf(ME) + 1;
+      return {
+        ...state,
+        sessions: updateSession(state, s.id, (x) => withQueue(x, queue)),
+        alerts: [
+          makeAlert('waitlist', `You moved up to #${pos}`, `Someone ahead of you left the waitlist for ${s.title}, ${when(s)}.`, s.id),
           ...state.alerts,
         ],
       };
@@ -189,6 +232,9 @@ function reducer(state, action) {
         groups: state.groups.map((x) => (x.id === action.groupId ? { ...x, joined: false, memberCount: Math.max(0, x.memberCount - 1) } : x)),
       };
 
+    case 'SET_FILTERS':
+      return { ...state, findFilters: { ...state.findFilters, ...action.patch } };
+
     case 'MARK_READ':
       return { ...state, alerts: state.alerts.map((a) => (a.id === action.alertId ? { ...a, read: true } : a)) };
 
@@ -219,13 +265,12 @@ export function StoreProvider({ children }) {
         const raw = await AsyncStorage.getItem(STORAGE_KEY);
         if (raw) {
           const saved = JSON.parse(raw);
-          const age = (Date.now() - new Date(saved.seededAt).getTime()) / 86400e3;
-          if (saved.version === 4 && age < RESEED_AFTER_DAYS) {
-            dispatch({ type: 'HYDRATE', state: saved });
+          if (saved && typeof saved === 'object' && Array.isArray(saved.sessions)) {
+            dispatch({ type: 'HYDRATE', state: restoreState(saved) });
           }
         }
       } catch (e) {
-        // Storage unavailable: fall back to fresh seed data.
+        // Storage unavailable or unreadable: fall back to fresh seed data.
       }
       hydrated.current = true;
       setReady(true);

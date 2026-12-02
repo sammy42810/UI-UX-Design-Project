@@ -2,7 +2,7 @@ import React from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { colors, radius, shadow, typeStyles } from '../theme';
-import { clubOf, formatOpens, formatTimeRange, sessionStatus, spotsLeft } from '../data';
+import { clubOf, formatOpens, formatTimeRange, levelLabel, sessionStatus, spotsLeft, waitlistPosition } from '../data';
 import { Button, CapacityBar, Pill } from './ui';
 
 // Shared status → label/tone mapping so every screen describes a session the same way.
@@ -13,7 +13,7 @@ export function statusInfo(session, reg) {
     case 'registered':
       return { status, label: "You're registered", tone: 'success', icon: 'checkmark-circle' };
     case 'waitlist':
-      return { status, label: `Waitlist · you're #${reg.position}`, tone: 'warn', icon: 'time' };
+      return { status, label: `Waitlist · you're #${waitlistPosition(session)}`, tone: 'warn', icon: 'time' };
     case 'notOpen':
       return { status, label: `Sign-up opens ${formatOpens(session.opensAt)}`, tone: 'info', icon: 'lock-closed' };
     case 'full':
@@ -44,7 +44,7 @@ export default function SessionCard({ session, reg, reminded, onPress, onAction,
     <Pressable
       onPress={onPress}
       accessibilityRole="button"
-      accessibilityLabel={`${session.title}, ${session.level}, ${formatTimeRange(session.start, session.durationMin)}. ${info.label}`}
+      accessibilityLabel={`${session.title}, ${levelLabel(session.level)}, ${formatTimeRange(session.start, session.durationMin)}. ${info.label}`}
       style={({ pressed }) => [styles.card, pressed && { opacity: 0.92 }]}
     >
       <View style={[styles.stripe, { backgroundColor: t.color }]} />
@@ -54,7 +54,7 @@ export default function SessionCard({ session, reg, reminded, onPress, onAction,
             <Ionicons name={t.icon} size={13} color={t.color} />
             <Text style={[styles.typeText, { color: t.color }]}>{session.type}</Text>
           </View>
-          <Text style={styles.level}>{session.level}</Text>
+          <Text style={styles.level} numberOfLines={1}>{levelLabel(session.level)}</Text>
         </View>
 
         <Text style={styles.title}>{session.title}</Text>
@@ -103,7 +103,7 @@ const styles = StyleSheet.create({
   topRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
   typeTag: { flexDirection: 'row', alignItems: 'center', gap: 4, paddingHorizontal: 8, paddingVertical: 3, borderRadius: radius.pill },
   typeText: { fontSize: 12, fontWeight: '800', textTransform: 'uppercase', letterSpacing: 0.5 },
-  level: { fontSize: 14, fontWeight: '700', color: colors.muted },
+  level: { fontSize: 14, fontWeight: '700', color: colors.muted, flexShrink: 1, marginLeft: 8, textAlign: 'right' },
   title: { fontSize: 18, fontWeight: '800', color: colors.text, marginTop: 8 },
   groupRow: { flexDirection: 'row', alignItems: 'center', gap: 6, marginTop: 3 },
   groupDot: { width: 9, height: 9, borderRadius: 5 },

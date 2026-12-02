@@ -76,14 +76,18 @@ export function Pill({ label, tone = 'neutral', icon, style }) {
 }
 
 // ---------- Chip (filter toggle) ----------
-export function Chip({ label, selected, onPress }) {
+// Material 3 filter chip (H4): a selected chip shows a leading check, not just a fill change.
+export function Chip({ label, selected, onPress, dot }) {
   return (
     <Pressable
       onPress={onPress}
       accessibilityRole="button"
+      accessibilityLabel={label}
       accessibilityState={{ selected }}
       style={[styles.chip, selected && styles.chipOn]}
     >
+      {selected ? <Ionicons name="checkmark" size={17} color="#fff" style={{ marginRight: 5 }} /> : null}
+      {dot && !selected ? <View style={[styles.chipDot, { backgroundColor: dot }]} /> : null}
       <Text style={[styles.chipText, selected && styles.chipTextOn]}>{label}</Text>
     </Pressable>
   );
@@ -117,13 +121,14 @@ export function Sheet({ visible, onClose, children }) {
 }
 
 // ---------- Confirm dialog (styled to match the app, with large tap targets) ----------
-export function ConfirmDialog({ visible, title, message, confirmLabel = 'Confirm', cancelLabel = 'Go back', destructive, onConfirm, onCancel }) {
+export function ConfirmDialog({ visible, title, message, confirmLabel = 'Confirm', cancelLabel = 'Go back', destructive, onConfirm, onCancel, children }) {
   return (
     <Modal visible={visible} transparent animationType="fade" onRequestClose={onCancel}>
       <View style={styles.dialogWrap}>
         <View style={styles.dialog}>
           <Text style={styles.dialogTitle}>{title}</Text>
           {message ? <Text style={styles.dialogMsg}>{message}</Text> : null}
+          {children}
           <View style={{ gap: 10, marginTop: 18 }}>
             <Button title={confirmLabel} variant={destructive ? 'dangerSolid' : 'primary'} onPress={onConfirm} />
             <Button title={cancelLabel} variant="ghost" onPress={onCancel} />
@@ -232,6 +237,8 @@ export const styles = StyleSheet.create({
   pillText: { fontSize: 13, fontWeight: '700' },
 
   chip: {
+    flexDirection: 'row',
+    alignItems: 'center',
     paddingHorizontal: 14,
     height: 38,
     justifyContent: 'center',
@@ -244,6 +251,7 @@ export const styles = StyleSheet.create({
   chipOn: { backgroundColor: colors.primary, borderColor: colors.primary },
   chipText: { fontSize: 15, fontWeight: '600', color: colors.text },
   chipTextOn: { color: '#fff' },
+  chipDot: { width: 10, height: 10, borderRadius: 5, marginRight: 6 },
 
   barTrack: { backgroundColor: '#E7ECEA', overflow: 'hidden' },
 

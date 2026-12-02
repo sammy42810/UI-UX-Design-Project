@@ -6,9 +6,10 @@ import { FlatList, Pressable, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import { colors, radius, shadow, typeStyles } from '../theme';
-import { CALENDARS, clubOf, dayChip, formatDayLong, formatTimeRange } from '../data';
+import { CALENDARS, clubOf, dayChip, formatDayLong, formatTimeRange, levelLabel, waitlistPosition } from '../data';
 import { useStore } from '../store';
 import CalendarSheet from '../components/CalendarSheet';
+import CancelRegistrationDialog from '../components/CancelRegistrationDialog';
 import { Button, ConfirmDialog, EmptyState, Pill, haptic, useToast } from '../components/ui';
 
 function countdown(iso) {
@@ -39,24 +40,19 @@ export default function MySessionsScreen({ navigation, route }) {
   const waitlisted = mine.filter((s) => state.registrations[s.id].status === 'waitlist');
   const list = tab === 'registered' ? registered : waitlisted;
 
-  const doCancel = () => {
-    const s = confirm.session;
-    const prev = state.registrations[s.id];
-    setConfirm(null);
-    dispatch({ type: 'CANCEL', id: s.id });
-    haptic('warning');
-    toast.show(`Cancelled ${s.title}`, {
-      icon: 'close-circle',
-      actionLabel: 'Undo',
-      onAction: () => dispatch({ type: 'RESTORE', id: s.id, reg: prev }),
-    });
-  };
-
+  // H3: leaving a waitlist can be undone, and Undo restores the original place in line.
   const doLeave = () => {
     const s = confirm.session;
+    const prev = state.registrations[s.id];
+    const index = waitlistPosition(s) - 1;
     setConfirm(null);
     dispatch({ type: 'LEAVE_WAITLIST', id: s.id });
-    toast.show('You left the waitlist', { icon: 'exit' });
+    haptic('warning');
+    toast.show('You left the waitlist', {
+      icon: 'exit',
+      actionLabel: 'Undo',
+      onAction: () => dispatch({ type: 'REJOIN_WAITLIST', id: s.id, index, reg: prev }),
+    });
   };
 
   const groupOf = (s) => state.groups.find((g) => g.id === s.groupId);
@@ -84,14 +80,14 @@ export default function MySessionsScreen({ navigation, route }) {
               ) : null}
               <Text style={styles.line}>{formatDayLong(s.start)}</Text>
               <Text style={styles.line}>
-                {formatTimeRange(s.start, s.durationMin)} · {s.level}
+                {formatTimeRange(s.start, s.durationMin)} · {levelLabel(s.level)}
               </Text>
             </View>
             <Ionicons name="chevron-forward" size={20} color={colors.faint} />
           </View>
           <View style={styles.pills}>
             {reg.status === 'waitlist' ? (
-              <Pill label={`#${reg.position} on waitlist`} tone="warn" icon="time" />
+              <Pill label={`#${waitlistPosition(s)} on waitlist`} tone="warn" icon="time" />
             ) : (
               <Pill label="Registered" tone="success" icon="checkmark-circle" />
             )}
@@ -100,18 +96,18 @@ export default function MySessionsScreen({ navigation, route }) {
           </View>
         </Pressable>
 
-        <View style={styles.actions}>
+        <View style={[styles.actions, reg.status === 'registered' && styles.actionsStack]}>
           {reg.status === 'registered' ? (
             <>
-              <Button small title="Cancel" variant="danger" icon="close-circle-outline" onPress={() => setConfirm({ kind: 'cancel', session: s })} style={{ flex: 1 }} />
               <Button
                 small
-                title={reg.calendar ? 'Calendar ✓' : 'Add to calendar'}
+                title={reg.calendar ? `In ${CALENDARS[reg.calendar].label} ✓` : 'Add to calendar'}
                 variant={reg.calendar ? 'soft' : 'secondary'}
                 icon="calendar-outline"
                 onPress={() => setCalSession(s)}
-                style={{ flex: 1.5 }}
               />
+              {/* H4: "Cancel" alone only ever means "dismiss"; this one says what it cancels. */}
+              <Button small title="Cancel registration" variant="danger" icon="close-circle-outline" onPress={() => setConfirm({ kind: 'cancel', session: s })} />
             </>
           ) : (
             <>
@@ -162,20 +158,11 @@ export default function MySessionsScreen({ navigation, route }) {
       />
 
       <CalendarSheet session={calSession} visible={!!calSession} onClose={() => setCalSession(null)} />
-      <ConfirmDialog
-        visible={confirm?.kind === 'cancel'}
-        title="Cancel this registration?"
-        message={confirm ? `${confirm.session.title}\n${formatDayLong(confirm.session.start)} · ${formatTimeRange(confirm.session.start, confirm.session.durationMin)}\n\nYour spot will be released to other members.` : ''}
-        confirmLabel="Yes, cancel registration"
-        cancelLabel="Keep my spot"
-        destructive
-        onConfirm={doCancel}
-        onCancel={() => setConfirm(null)}
-      />
+      <CancelRegistrationDialog session={confirm?.kind === 'cancel' ? confirm.session : null} onClose={() => setConfirm(null)} />
       <ConfirmDialog
         visible={confirm?.kind === 'leave'}
         title="Leave the waitlist?"
-        message="You'll lose your place in line."
+        message={confirm?.kind === 'leave' ? `You're #${waitlistPosition(confirm.session)} in line. You can undo this for a few seconds afterwards.` : ''}
         confirmLabel="Leave waitlist"
         cancelLabel="Stay on waitlist"
         destructive
@@ -211,4 +198,5 @@ const styles = StyleSheet.create({
   groupName: { fontSize: 13, fontWeight: '700', color: colors.muted, flexShrink: 1 },
   pills: { flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginTop: 12 },
   actions: { flexDirection: 'row', gap: 10, marginTop: 12 },
+  actionsStack: { flexDirection: 'column', gap: 8 },
 });

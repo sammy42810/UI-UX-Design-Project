@@ -3,6 +3,26 @@
 
 export const LEVELS = ['Beginner', 'Adv. Beginner', 'Intermediate', 'Int/Adv'];
 export const ALL_LEVELS = 'All Levels';
+
+// Heuristic evaluation H2: players describe themselves with ratings (3.0, 3.5…), not our
+// internal level keys. Every place that shows a level uses these labels.
+export const LEVEL_INFO = {
+  Beginner: { name: 'Beginner', rating: '1.0–2.0' },
+  'Adv. Beginner': { name: 'Advanced Beginner', rating: '2.5' },
+  Intermediate: { name: 'Intermediate', rating: '3.0–3.5' },
+  'Int/Adv': { name: 'Intermediate/Advanced', rating: '4.0+' },
+};
+
+export function levelName(level) {
+  if (level === ALL_LEVELS) return 'All levels';
+  return LEVEL_INFO[level]?.name || level;
+}
+
+export function levelLabel(level) {
+  if (level === ALL_LEVELS) return 'All levels';
+  const info = LEVEL_INFO[level];
+  return info ? `${info.name} · ${info.rating}` : level;
+}
 export const TYPES = ['Open Play', 'Clinic', 'Lesson'];
 
 const COACH = {
@@ -163,6 +183,8 @@ export function buildSeed(now = new Date()) {
         capacity: t.cap,
         taken: isOpen ? t.taken : 0,
         waitlist: isOpen ? t.waitlist || 0 : 0,
+        // Live waitlist order (H1): other members' places in line; the member is ME.
+        waitlistQueue: isOpen ? Array.from({ length: t.waitlist || 0 }, (_, i) => `${id}-w${i + 1}`) : [],
         opensAt: isOpen ? null : opens.toISOString(),
         players: seedNames,
         description: DESCRIPTIONS[t.type],
@@ -221,7 +243,7 @@ export function buildSeed(now = new Date()) {
   }
 
   return {
-    version: 4,
+    version: STATE_VERSION,
     seededAt: now.toISOString(),
     user: {
       name: 'Sam Bryan',
@@ -235,6 +257,73 @@ export function buildSeed(now = new Date()) {
     registrations,
     reminders: {},
     alerts,
+    // Last-used Find filters (H7). level: null means "use my profile level".
+    findFilters: { ...DEFAULT_FILTERS },
+  };
+}
+
+export const STATE_VERSION = 5;
+export const DEFAULT_FILTERS = { type: 'All', level: null, day: 'All', group: 'All' };
+
+// Other #1: saved data is never thrown away on launch. The schedule is rebuilt for today
+// (sessions are generated relative to the current date), and everything the member did
+// — registrations, waitlists, calendar choices, reminders, groups, alerts, filters — is
+// carried over onto it. Older saved versions are migrated, and the member is told.
+export function restoreState(saved, now = new Date()) {
+  const fresh = buildSeed(now);
+  const savedSessions = Object.fromEntries((saved.sessions || []).map((s) => [s.id, s]));
+  const savedRegs = saved.registrations || {};
+
+  const sessions = fresh.sessions.map((s) => {
+    const old = savedSessions[s.id];
+    if (!old) return s;
+    let queue = old.waitlistQueue;
+    if (!Array.isArray(queue)) {
+      // v4 saved only a count and the member's position when they joined.
+      const reg = savedRegs[s.id];
+      const others = Array.from({ length: Math.max(0, (old.waitlist || 0) - (reg?.status === 'waitlist' ? 1 : 0)) }, (_, i) => `${s.id}-w${i + 1}`);
+      if (reg?.status === 'waitlist') others.splice(Math.min(others.length, Math.max(0, (reg.position || 1) - 1)), 0, ME);
+      queue = others;
+    }
+    return { ...s, taken: old.taken, waitlistQueue: queue, waitlist: queue.length, opensAt: old.opensAt === null ? null : s.opensAt };
+  });
+
+  const ids = new Set(sessions.map((s) => s.id));
+  const registrations = {};
+  let kept = 0;
+  Object.entries(savedRegs).forEach(([id, r]) => {
+    if (!ids.has(id) || !r || !['registered', 'waitlist'].includes(r.status)) return;
+    const { position, ...rest } = r;
+    if (rest.calendar && !CALENDARS[rest.calendar]) rest.calendar = null; // never crash on bad data
+    registrations[id] = rest;
+    kept += 1;
+  });
+
+  const alerts = Array.isArray(saved.alerts) ? [...saved.alerts] : fresh.alerts;
+  if (saved.version !== STATE_VERSION) {
+    alerts.unshift({
+      id: `migrated-${now.getTime()}`,
+      kind: 'info',
+      title: 'Courtside was updated',
+      body: kept
+        ? `We kept your ${kept} registration${kept === 1 ? '' : 's'} and waitlist${kept === 1 ? '' : 's'}, calendar choices and groups. Skill levels now show ratings, and waitlist positions update live.`
+        : 'Skill levels now show ratings, and waitlist positions update live.',
+      sessionId: null,
+      time: now.toISOString(),
+      read: false,
+    });
+  }
+
+  return {
+    ...fresh,
+    seededAt: saved.seededAt || fresh.seededAt,
+    user: { ...fresh.user, ...(saved.user || {}) },
+    groups: Array.isArray(saved.groups) ? saved.groups : fresh.groups,
+    sessions,
+    registrations,
+    reminders: Object.fromEntries(Object.entries(saved.reminders || {}).filter(([k]) => ids.has(k))),
+    alerts,
+    findFilters: { ...DEFAULT_FILTERS, ...(saved.findFilters || {}) },
   };
 }
 
@@ -315,6 +404,34 @@ export function spotsLeft(session) {
   return Math.max(0, session.capacity - session.taken);
 }
 
+// ---------- waitlist ----------
+export const ME = 'me';
+
+export function waitlistPosition(session) {
+  const i = (session?.waitlistQueue || []).indexOf(ME);
+  return i === -1 ? null : i + 1;
+}
+
+// ---------- cancellation policy (H5) ----------
+export const FREE_CANCEL_HOURS = 24;
+
+export function lateCancelFee(session, now = new Date()) {
+  const hours = (new Date(session.start) - now) / 3600e3;
+  return session.price && hours < FREE_CANCEL_HOURS ? session.price : 0;
+}
+
+// ---------- schedule conflicts (H5) ----------
+export function overlapping(session, sessions, registrations) {
+  const a0 = new Date(session.start).getTime();
+  const a1 = a0 + session.durationMin * 60e3;
+  return sessions.filter((s) => {
+    if (s.id === session.id || registrations[s.id]?.status !== 'registered') return false;
+    const b0 = new Date(s.start).getTime();
+    const b1 = b0 + s.durationMin * 60e3;
+    return a0 < b1 && b0 < a1;
+  });
+}
+
 export const CALENDARS = {
   apple: { label: 'Apple Calendar', icon: 'calendar' },
   google: { label: 'Google Calendar', icon: 'logo-google' },
@@ -322,3 +439,4 @@ export const CALENDARS = {
 };
 
 export const REMINDERS = ['None', '30 min before', '1 hour before', '1 day before'];
+export const REMINDER_MINUTES = { None: null, '30 min before': 30, '1 hour before': 60, '1 day before': 1440 };
